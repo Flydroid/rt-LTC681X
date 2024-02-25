@@ -320,6 +320,15 @@ impl<B: SpiDevice> PollMethod<B> for NoPolling {
     }
 }
 
+/// Sends the PLACD command and then waits until 0xFF is returned
+pub struct PLADCPolling {}
+
+impl<B: SpiDevice> PollMethod<B> for PLADCPolling {
+    fn end_sync_command(&self, _bus: &mut B) -> Result<(), B::Error> {
+        Ok(())
+    }
+}
+
 /// ADC frequency and filtering settings
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
 pub enum ADCMode {
@@ -976,6 +985,19 @@ where
         Ok(buffers)
     }
 
+    /// Enables PLADC polling
+    ///
+    /// After entering a conversion command, the PLADC command is sent
+    /// While the ADC performs the conversion 0xff is sent until the ADC return 0xff to
+    /// indicated that the conversion is completed
+    pub fn enable_pladc_polling(self) -> LTC681X<B,PLADCPolling, T, L> {
+        LTC681X {
+            bus: self.bus,
+            poll_method: PLADCPolling {},
+            device_types: PhantomData,
+        }
+    }
+
     /// Calculates the temperature in °C based on raw register value
     fn calc_temperature(&self, value: u16) -> I16F16 {
         if value >= 53744 {
@@ -1030,6 +1052,38 @@ where
         }
 
         Ok(false)
+    }
+}
+
+
+impl<B,CS, T, const L: usize> PollClient for LTC681X<LatchingSpiDevice<B, CS>, PLADCPolling, T, L>
+where
+    B: SpiBus,
+    CS: OutputPin,
+    T: DeviceTypes,
+{
+    type Error = crate::spi::Error<B, CS>;
+
+    /// Returns false if the ADC is busy
+    /// If ADC is ready, CS line is pulled high
+    fn adc_ready(&mut self) -> Result<bool, Self::Error> {
+        let command: [u8; 2] = [0x07,0x14]; // PLADC command
+        // convert byte array to u16 to send command
+        let command_u16 = u16::from_be_bytes([command[0], command[1]]);
+        self.send_command(command_u16)?;
+
+        let mut buffer = [0u8];
+        let mut counter = 0;
+        while buffer[0] != 0xff && counter < 1000 {  
+            self.bus.read(&mut buffer)?;
+            counter+=1;
+        }
+
+        if buffer[0] == 0xff {
+            self.bus.release_cs()?;
+            return Ok(true);
+        }
+        Ok(false) //timeout happened
     }
 }
 
