@@ -1087,6 +1087,34 @@ where
     }
 }
 
+impl<B, CS, T, const L: usize> LTC681X<LatchingSpiDevice<B, CS>, PLADCPolling, T, L>
+where
+    B: SpiBus,
+    CS: OutputPin,
+    T: DeviceTypes,
+{
+    /// Wake up all devices in the daisy chain from sleep/idle mode
+    /// 
+    /// # Arguments
+    /// * `delay_fn` - Closure that delays for the given number of microseconds
+    pub fn wake_up<F>(&mut self, mut delay_fn: F) -> Result<(), crate::spi::Error<B, CS>>
+    where
+        F: FnMut(u32),
+    {
+        // Ensure CS starts high
+        self.bus.release_cs()?;
+        
+        for _ in 0..L {
+            self.bus.assert_cs()?;
+            delay_fn(400); // t_WAKE: 400μs
+            self.bus.release_cs()?;
+            delay_fn(10); // t_READY: 10μs between pulses
+        }
+        
+        Ok(())
+    }
+}
+
 impl<B: SpiDevice<u8>> Debug for Error<B> {
     fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         match self {

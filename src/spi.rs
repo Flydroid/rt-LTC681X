@@ -21,7 +21,7 @@ impl<B: SpiBus, CS: OutputPin> LatchingSpiDevice<B, CS> {
         Self { bus, cs, cs_low: false }
     }
 
-    /// Releases the CS pine by setting it high again.
+    /// Releases the CS pin by setting it high again.
     /// Usually this is done when the devices operations is finished.
     pub(crate) fn release_cs(&mut self) -> Result<(), Error<B, CS>> {
         self.cs.set_high().map_err(Error::CSError)?;
@@ -29,6 +29,15 @@ impl<B: SpiBus, CS: OutputPin> LatchingSpiDevice<B, CS> {
 
         Ok(())
     }
+    
+    /// Asserts the CS pin by setting it low.
+    pub (crate) fn assert_cs(&mut self) -> Result<(), Error<B, CS>> {
+        if !self.cs_low {
+            self.cs.set_low().map_err(Error::CSError)?;
+            self.cs_low = true;
+        }
+        Ok(())
+    }    
 }
 
 /// Possible SPI handling errors
