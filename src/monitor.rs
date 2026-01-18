@@ -686,7 +686,15 @@ where
     B: SpiDevice<u8>,
     T: DeviceTypes,
 {
-    pub(crate) fn new(spi_device: B) -> Self {
+    /// Creates a new LTC681X client with the specified device type
+    /// 
+    /// # Arguments
+    /// * `spi_device` - SPI device for communication with the LTC681X IC(s)
+    /// 
+    /// # Type Parameters
+    /// * `T` - Device type (e.g., LTC6812, LTC6813)
+    /// * `L` - Number of devices in daisy chain
+    pub fn new(spi_device: B) -> Self {
         LTC681X {
             bus: spi_device,
             poll_method: NoPolling {},
