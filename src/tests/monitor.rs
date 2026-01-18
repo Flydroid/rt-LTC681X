@@ -2648,3 +2648,184 @@ fn test_read_internal_device_parameters_sdo_polling_cs_high_error() {
         _ => panic!("Unexpected error type"),
     }
 }
+
+#[test]
+fn test_adc_ready_pladc_polling_ready() {
+    use crate::monitor::PollClient;
+    
+    let mut cs = MockPin::new();
+    // CS starts low when transaction begins
+    cs.expect_set_low().times(1).returning(move || Ok(()));
+    // CS goes high when ADC is ready
+    cs.expect_set_high().times(1).returning(move || Ok(()));
+    
+    let mut bus = MockSPIBus::new();
+    // Expect send_command to write PLADC command with PEC
+    bus.expect_write().times(1).returning(move |data| {
+        assert_eq!(4, data.len());
+        assert_eq!(0x07, data[0]); // PLADC command byte 0
+        assert_eq!(0x14, data[1]); // PLADC command byte 1
+        Ok(())
+    });
+    // Expect read returning 0xff immediately (ADC ready)
+    bus.expect_read().times(1).returning(move |buffer| {
+        assert_eq!(1, buffer.len());
+        buffer[0] = 0xff;
+        Ok(())
+    });
+
+    let mut monitor: LTC681X<_, _, crate::ltc6812::LTC6812, 1> = 
+        LTC681X::enable_sdo_polling(bus, cs).enable_pladc_polling();
+    
+    let ready = monitor.adc_ready().unwrap();
+    assert_eq!(true, ready);
+}
+
+#[test]
+fn test_adc_ready_pladc_polling_busy_then_ready() {
+    use crate::monitor::PollClient;
+    
+    let mut cs = MockPin::new();
+    cs.expect_set_low().times(1).returning(move || Ok(()));
+    cs.expect_set_high().times(1).returning(move || Ok(()));
+    
+    let mut bus = MockSPIBus::new();
+    bus.expect_write().times(1).returning(move |data| {
+        assert_eq!(4, data.len());
+        assert_eq!(0x07, data[0]);
+        assert_eq!(0x14, data[1]);
+        Ok(())
+    });
+    // First 5 reads return 0x00 (busy), then return 0xff (ready)
+    let mut call_count = 0;
+    bus.expect_read().times(6).returning(move |buffer| {
+        assert_eq!(1, buffer.len());
+        call_count += 1;
+        if call_count <= 5 {
+            buffer[0] = 0x00;
+        } else {
+            buffer[0] = 0xff;
+        }
+        Ok(())
+    });
+
+    let mut monitor: LTC681X<_, _, crate::ltc6812::LTC6812, 1> = 
+        LTC681X::enable_sdo_polling(bus, cs).enable_pladc_polling();
+    
+    let ready = monitor.adc_ready().unwrap();
+    assert_eq!(true, ready);
+}
+
+#[test]
+fn test_adc_ready_pladc_polling_timeout() {
+    use crate::monitor::PollClient;
+    
+    let mut cs = MockPin::new();
+    cs.expect_set_low().times(1).returning(move || Ok(()));
+    
+    let mut bus = MockSPIBus::new();
+    bus.expect_write().times(1).returning(move |data| {
+        assert_eq!(4, data.len());
+        assert_eq!(0x07, data[0]);
+        assert_eq!(0x14, data[1]);
+        Ok(())
+    });
+    // All 1000 reads return 0x00 (never ready)
+    bus.expect_read().times(1000).returning(move |buffer| {
+        assert_eq!(1, buffer.len());
+        buffer[0] = 0x00;
+        Ok(())
+    });
+
+    let mut monitor: LTC681X<_, _, crate::ltc6812::LTC6812, 1> = 
+        LTC681X::enable_sdo_polling(bus, cs).enable_pladc_polling();
+    
+    let ready = monitor.adc_ready().unwrap();
+    assert_eq!(false, ready); // Timeout occurred
+}
+
+#[test]
+fn test_adc_ready_pladc_polling_bus_error() {
+    use crate::monitor::PollClient;
+    
+    let mut cs = MockPin::new();
+    cs.expect_set_low().times(1).returning(move || Ok(()));
+    cs.expect_set_high().times(1).returning(move || Ok(()));
+    
+    let mut bus = MockSPIBus::new();
+    bus.expect_write().times(1).returning(move |_| Err(BusError::Error1));
+
+    let mut monitor: LTC681X<_, _, crate::ltc6812::LTC6812, 1> = 
+        LTC681X::enable_sdo_polling(bus, cs).enable_pladc_polling();
+    
+    let result = monitor.adc_ready();
+    assert!(result.is_err());
+}
+
+#[test]
+fn test_wake_up_single_device() {
+    use mockall::Sequence;
+    
+    let mut cs = MockPin::new();
+    let mut seq = Sequence::new();
+    
+    // Initial CS release
+    cs.expect_set_high().times(1).in_sequence(&mut seq).returning(|| Ok(()));
+    
+    // For L=1 device: 1 cycle of assert_cs -> delay -> release_cs -> delay
+    cs.expect_set_low().times(1).in_sequence(&mut seq).returning(|| Ok(()));
+    cs.expect_set_high().times(1).in_sequence(&mut seq).returning(|| Ok(()));
+
+    let mut monitor: LTC681X<_, _, crate::ltc6812::LTC6812, 1> = 
+        LTC681X::enable_sdo_polling(MockSPIBus::new(), cs).enable_pladc_polling();
+    
+    let mut delays = Vec::new();
+    let result = monitor.wake_up(|us| delays.push(us));
+    
+    assert!(result.is_ok());
+    assert_eq!(vec![400, 10], delays);
+}
+
+#[test]
+fn test_wake_up_multiple_devices() {
+    use mockall::Sequence;
+    
+    let mut cs = MockPin::new();
+    let mut seq = Sequence::new();
+    
+    // Initial CS release
+    cs.expect_set_high().times(1).in_sequence(&mut seq).returning(|| Ok(()));
+    
+    // For L=3 devices: 3 cycles
+    for _ in 0..3 {
+        cs.expect_set_low().times(1).in_sequence(&mut seq).returning(|| Ok(()));
+        cs.expect_set_high().times(1).in_sequence(&mut seq).returning(|| Ok(()));
+    }
+
+    let mut monitor: LTC681X<_, _, crate::ltc6812::LTC6812, 3> = 
+        LTC681X::enable_sdo_polling(MockSPIBus::new(), cs).enable_pladc_polling();
+    
+    let mut delays = Vec::new();
+    let result = monitor.wake_up(|us| delays.push(us));
+    
+    assert!(result.is_ok());
+    // Should have 3 cycles of (400μs, 10μs)
+    assert_eq!(vec![400, 10, 400, 10, 400, 10], delays);
+}
+
+#[test]
+fn test_wake_up_cs_error() {
+    let mut cs = MockPin::new();
+    cs.expect_set_high().times(1).returning(|| Err(PinError::Error1));
+
+    let mut monitor: LTC681X<_, _, crate::ltc6812::LTC6812, 1> = 
+        LTC681X::enable_sdo_polling(MockSPIBus::new(), cs).enable_pladc_polling();
+    
+    let result = monitor.wake_up(|_| {});
+    
+    assert!(result.is_err());
+    match result.unwrap_err() {
+        crate::spi::Error::CSError(PinError::Error1) => {}
+        _ => panic!("Unexpected error type"),
+    }
+}
